@@ -880,33 +880,59 @@ static class RegressionTests
         var cave = game.FindCave(world, CaveKind.Empty, 7000001);
         var town = game.FindCave(world, CaveKind.Town, 5000001, c => c.Chambered);
         work.Caves = [cave];
-        places._places.Add(5, new(5, 1, town.Mouth) { Hidden = town, Ready = true });
-        Set(places, "_hidden", 1);
-        Set(places, "_hiddenVersion", (int)Get(places, "_hiddenVersion")! + 1);
 
+        // Load a serialized hidden town through TownPlaces.Write/Read instead of writing private cache fields.
+        var saved = new MemoryStream();
+        var source = new TownPlaces(game.Terrain);
+        source._places.Add(5, new(5, town.Seed, town.Mouth) { Hidden = town, Ready = true });
+        source.Write(saved);
+        saved.Position = 0;
+        places.Read(saved);
+
+        Check.True(places.HasHidden && places.HiddenCount == 1, "load should restore hidden town count");
+        var loadedTown = places.Hidden.Single();
+        Check.Equal(town.Id, loadedTown.Id, "loaded hidden town id");
+        Check.Equal(town.Seed, loadedTown.Seed, "loaded hidden town seed");
         var combined = work.Settled(world);
         Check.Equal(2, combined.Length, "settled caves with one hidden town");
-        Check.True(ReferenceEquals(cave, combined[0]) && ReferenceEquals(town, combined[1]), "settled order: world caves then hidden towns");
+        Check.True(ReferenceEquals(cave, combined[0]) && ReferenceEquals(loadedTown, combined[1]), "settled order: world caves then hidden towns");
         Check.True(ReferenceEquals(combined, work.Settled(world)), "settled array should be reused while caves and hidden towns stay the same");
 
-        places._places[5].Hidden = null;
-        Set(places, "_hidden", 0);
-        Set(places, "_hiddenVersion", (int)Get(places, "_hiddenVersion")! + 1);
-        var opened = work.Settled(world);
-        Check.Equal(1, opened.Length, "settled caves after the hidden town opens");
-        Check.True(ReferenceEquals(cave, opened[0]), "opened town should no longer be listed as hidden");
-
-        places._places[5].Hidden = town;
-        Set(places, "_hidden", 1);
-        Set(places, "_hiddenVersion", (int)Get(places, "_hiddenVersion")! + 1);
+        // Growing the world cave array must invalidate and rebuild the cached settled array.
         var extra = new Cave("extra", 4242,
             [new Segment(new Vector2(0, 0), new Vector2(200, 0), 100, 100, 40, 40, 30, 30)],
             new Vector2(0, 0), new Vector2(1, 0), 20);
         work.Caves = [cave, extra];
         var grown = work.Settled(world);
         Check.Equal(3, grown.Length, "settled caves after the world cave array grew");
-        Check.True(ReferenceEquals(extra, grown[1]) && ReferenceEquals(town, grown[2]), "grown settled array should follow the new caves");
+        Check.True(ReferenceEquals(extra, grown[1]) && ReferenceEquals(loadedTown, grown[2]), "grown settled array should follow the new caves");
         Check.True(!ReferenceEquals(combined, grown), "settled array must be rebuilt when the world caves change");
+
+        // Opening the hidden town through Approach must finish trench prep, decrement the hidden counter, and drop it from Settled.
+        work.Caves = [cave];
+        world.ViewPosition = new Vector3(loadedTown.Mouth.X, 0, loadedTown.Mouth.Y);
+        while (world.Tick % 30 != 0) world.RunTick();
+        for (int step = 0; step < 500 && places.HasHidden; step++)
+            places.Approach(world, work);
+        Check.True(!places.HasHidden && places.HiddenCount == 0, "approach should clear hidden town count once opened");
+        var opened = work.Settled(world);
+        Check.True(ReferenceEquals(work.Caves, opened), "settled should return world caves directly when no hidden towns remain");
+        Check.Equal(2, opened.Length, "opened town should move from hidden into world caves without duplication");
+
+        // Closing caves through SlowWorld must also reset hidden towns and the Settled cache.
+        using var closedWorld = game.NewWorld();
+        var closedWork = closedWorld.SystemOf<DigWork>()!;
+        var closedPlaces = closedWorld.SystemOf<TownPlaces>()!;
+        closedWork.Caves = [cave];
+        saved.Position = 0;
+        closedPlaces.Read(saved);
+        Check.Equal(2, closedWork.Settled(closedWorld).Length, "closed-world test starts with one hidden town");
+        Set(closedWork, "_cavesDisabled", true);
+        closedPlaces.SlowWorld(closedWorld);
+        Check.True(!closedPlaces.HasHidden && closedPlaces.HiddenCount == 0, "closing caves should clear hidden town count");
+        var afterClose = closedWork.Settled(closedWorld);
+        Check.Equal(1, afterClose.Length, "settled caves after caves close");
+        Check.True(ReferenceEquals(closedWork.Caves, afterClose), "closed world should return world caves directly");
     }
 
     static void SurveyBounds(Game game)

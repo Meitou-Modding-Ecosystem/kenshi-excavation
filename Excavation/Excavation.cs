@@ -69,7 +69,7 @@ public sealed class Excavation : IMod, IModDataPhase
     DigSound _sound = null!;
     CaveSound _caveSound = null!;
     FloorView _floors = null!;
-    WorldSnapshot _snapshot = null!;
+    WorldSnapshot? _snapshot;
     Func<int, bool>? _hallShare;
     Action<Vector3>? _splash;
     volatile DigWork? _digWork; // the one of the loaded world
@@ -526,6 +526,7 @@ public sealed class Excavation : IMod, IModDataPhase
             Hooks.RunWith("digging sounds", this, static self => self._sound.Stop());
             Hooks.RunWith("cave sounds", this, static self => self._caveSound.Stop());
             _layout = null;
+            _snapshot = null;
             _target = null;
             Hologram.Figures = [];
             return;
@@ -542,16 +543,16 @@ public sealed class Excavation : IMod, IModDataPhase
         Hooks.RunWith("halls around buildings", (Self: this, Frame: frame), static s =>
         {
             Halls.Friends(s.Self._hallShare ??= s.Self.ShareForHalls);
-            Halls.Standing(s.Self._snapshot, s.Frame.WorldNumber);
+            Halls.Standing(s.Self._snapshot!, s.Frame.WorldNumber);
         });
-        Hooks.RunWith("the land around caves", this, static self => CaveView.Follow(self._snapshot, self._layout!.Digs, self._layout.Caves));
+        Hooks.RunWith("the land around caves", this, static self => CaveView.Follow(self._snapshot!, self._layout!.Digs, self._layout.Caves));
         Hooks.RunWith("floors between rooms", (Self: this, Frame: frame), static s => s.Self._floors.Frame(s.Frame, s.Self._layout));
         DigMode.Breaching = _options?.Breaching == true;
         Hooks.RunWith("buildings set into the rock", this, static self => Fused.Allowed = self._options?.Slopes != false);
         if (!DigMode.Breaching && DigMode.Tool == Tool.Reinforce) DigMode.Tool = Tool.Enter;
         DigMode.Hosting = snapshot.Viewer is { SeatId: 0, Faction: >= 0 };
         DigMode.Offer = Hooks.RunWith<(Excavation Self, ModFrame Frame), string?>(Giving, (this, frame), null, static s =>
-            OfferTo(s.Self._snapshot) is { } offer ? $"{FactionName(s.Frame, offer.From)} offers you a base: {Handover.Contents(offer.Digs, offer.Buildings)}" : null);
+            OfferTo(s.Self._snapshot!) is { } offer ? $"{FactionName(s.Frame, offer.From)} offers you a base: {Handover.Contents(offer.Digs, offer.Buildings)}" : null);
         _enemies.Clear();
         foreach (var t in snapshot.Treaties)
             if (t.Treaty == FactionTreaty.War && (t.First == _faction || t.Second == _faction)) _enemies.Add(t.First == _faction ? t.Second : t.First);
@@ -591,7 +592,7 @@ public sealed class Excavation : IMod, IModDataPhase
         Warn(frame);
     }
 
-    bool ShareForHalls(int owner) => Share(_snapshot, owner);
+    bool ShareForHalls(int owner) => _snapshot is { } snapshot && Share(snapshot, owner);
     void PlaySplash(Vector3 at) => _c.PlayEffect("50920-Newwworld.mod", at);
 
     /// Tells the player what is off: at the start, and once more when something else stops later.
